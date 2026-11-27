@@ -344,7 +344,7 @@ export default function Home() {
             <span>— The Learning Intelligence Studio</span>
           </div>
           <div className="flex items-center gap-6">
-            <span>Powered by Groq GPT-OSS & Supabase</span>
+            <span>Powered by Groq GPT-OSS & Neon</span>
             <Link href="/login" className="hover:text-deep-ink font-semibold">
               Sign In
             </Link>

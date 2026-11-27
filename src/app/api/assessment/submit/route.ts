@@ -1,39 +1,35 @@
-import { NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
+import { requireApiViewer } from '@/lib/auth/authorization';
+import { evaluationSchema, responseText, verifyEvidence } from '@/lib/assessments/evidence';
+import { recordAssessment } from '@/lib/assessments/repository';
+import { diagnostic } from '@/lib/diagnostic';
+import { apiError, HttpError, readJson, requireSameOrigin } from '@/lib/http';
+
+const submission = z.object({
+  assessmentId: z.uuid().optional(),
+  conceptTitle: z.literal(diagnostic.concept).optional(),
+  questionPrompt: z.literal(diagnostic.prompt).optional(),
+  userResponse: responseText,
+  score: z.number().int().min(0).max(100).optional(),
+  evaluation: evaluationSchema.optional(),
+  evidence: z.string().min(1).max(32_000),
+});
 
 export async function POST(request: Request) {
   try {
-    const { assessmentId, conceptTitle, questionPrompt, userResponse, score, evaluation } = await request.json();
-
-    if (!conceptTitle || !userResponse || score === undefined) {
-      return NextResponse.json(
-        { error: 'Missing required fields: conceptTitle, userResponse, score' },
-        { status: 400 }
-      );
+    const viewer = await requireApiViewer('student');
+    requireSameOrigin(request);
+    const body = await readJson(request, submission);
+    const evidence = verifyEvidence(body.evidence, viewer.id, body.userResponse);
+    if ((body.assessmentId && body.assessmentId !== evidence.id) ||
+        (body.score !== undefined && body.score !== evidence.evaluation.score) ||
+        (body.evaluation && !isDeepStrictEqual(body.evaluation, evidence.evaluation))) {
+      throw new HttpError(400, 'Submission does not match the server evaluation');
     }
-
-    const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-
-    // If user is authenticated, persist the result
-    if (user) {
-      await supabase.from('assessment_results').insert({
-        user_id: user.id,
-        concept_title: conceptTitle,
-        question_prompt: questionPrompt,
-        user_response: userResponse,
-        score,
-        evaluation: evaluation ?? null,
-        assessed_at: new Date().toISOString(),
-      });
-    }
-
-    return NextResponse.json({ success: true });
-  } catch (err: any) {
-    console.error('Assessment submit error:', err);
-    return NextResponse.json(
-      { error: err.message || 'Failed to submit assessment' },
-      { status: 500 }
-    );
+    const mastery = await recordAssessment(viewer, evidence, body.userResponse);
+    return Response.json({ success: true, assessmentId: evidence.id, mastery });
+  } catch (error) {
+    return apiError(error, 'Assessment submission');
   }
 }

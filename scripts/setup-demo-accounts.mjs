@@ -1,275 +1,170 @@
 #!/usr/bin/env node
-/**
- * Agentic IQ — Demo Account Provisioning Script
- * 
- * Creates demo student and teacher accounts via Supabase Admin API.
- * Run this ONCE after setting up your Supabase project.
- * 
- * Usage:
- *   node scripts/setup-demo-accounts.mjs
- * 
- * Requires environment variables from .env.local
- */
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { createAuthClient } from '@neon/auth';
+import { argumentsFor, connectionFor, fail, runTransaction } from './migration-db.mjs';
 
-import { createClient } from '@supabase/supabase-js';
-import { readFileSync } from 'fs';
-
-// Load .env.local manually (node doesn't auto-load it)
-const envContent = readFileSync('.env.local', 'utf-8');
-const env = Object.fromEntries(
-  envContent.split('\n')
-    .filter(line => line && !line.startsWith('#'))
-    .map(line => line.split('=').map(s => s.trim()))
-    .filter(([k, v]) => k && v)
-);
-
-const supabaseUrl = env['NEXT_PUBLIC_SUPABASE_URL'];
-const serviceRoleKey = env['SUPABASE_SERVICE_ROLE_KEY'];
-
-if (!supabaseUrl || !serviceRoleKey) {
-  console.error('❌ Missing NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in .env.local');
-  process.exit(1);
-}
-
-// Admin client uses service role key — NEVER expose this to the browser
-const supabase = createClient(supabaseUrl, serviceRoleKey, {
-  auth: { autoRefreshToken: false, persistSession: false },
-});
-
-const DEMO_ACCOUNTS = [
-  {
-    email: 'student@agenticiq.demo',
-    password: 'AgenticIQ_Student2026!',
-    full_name: 'Alex Rivera',
-    role: 'student',
-  },
-  {
-    email: 'teacher@agenticiq.demo',
-    password: 'AgenticIQ_Teacher2026!',
-    full_name: 'Dr. Evelyn Reed',
-    role: 'teacher',
-  },
+const demoAccounts = [
+  { email: 'student@agenticiq.demo', password: 'AgenticIQ_Student2026!', name: 'Alex Rivera', role: 'student' },
+  { email: 'teacher@agenticiq.demo', password: 'AgenticIQ_Teacher2026!', name: 'Dr. Evelyn Reed', role: 'teacher' },
 ];
 
-async function provisionDemoAccounts() {
-  console.log('🚀 Agentic IQ — Demo Account Provisioning\n');
+const distribution = [
+  ['token', 88, 'mastered'], ['context window', 75, 'proficient'], ['attention', 62, 'proficient'],
+  ['prompt', 55, 'developing'], ['hallucination', 45, 'developing'], ['llm vs', 30, 'developing'],
+  ['ai agent', 35, 'developing'], ['tools and tool', 20, 'beginner'], ['autonomy', 10, 'beginner'],
+  ['execution loop', 5, 'beginner'],
+];
 
-  for (const account of DEMO_ACCOUNTS) {
-    console.log(`📧 Processing: ${account.email}`);
-
-    // Create or retrieve user via admin API
-    const { data: existingUsers } = await supabase.auth.admin.listUsers();
-    const existing = existingUsers?.users?.find(u => u.email === account.email);
-
-    let userId;
-
-    if (existing) {
-      console.log(`   ↳ User already exists (${existing.id})`);
-      userId = existing.id;
-
-      // Update password to match documented demo credentials
-      await supabase.auth.admin.updateUserById(existing.id, {
-        password: account.password,
-      });
-    } else {
-      const { data: created, error } = await supabase.auth.admin.createUser({
-        email: account.email,
-        password: account.password,
-        email_confirm: true,
-      });
-
-      if (error) {
-        console.error(`   ❌ Failed to create user: ${error.message}`);
-        continue;
-      }
-
-      userId = created.user.id;
-      console.log(`   ↳ Created user (${userId})`);
-    }
-
-    // Upsert profile
-    const { error: profileError } = await supabase.from('profiles').upsert(
-      {
-        id: userId,
-        email: account.email,
-        full_name: account.full_name,
-        role: account.role,
-      },
-      { onConflict: 'id' }
-    );
-
-    if (profileError) {
-      console.error(`   ❌ Profile upsert failed: ${profileError.message}`);
-    } else {
-      console.log(`   ✅ Profile set: ${account.full_name} (${account.role})`);
-    }
-
-    // Seed demo mastery data for the student
-    if (account.role === 'student') {
-      await seedStudentMastery(userId);
-    }
+async function readLegacyDemoIds(file) {
+  if (!file) return new Map();
+  let records;
+  try {
+    records = JSON.parse(await readFile(file, 'utf8'));
+  } catch {
+    throw new Error('Could not read the verified legacy demo identity manifest');
   }
-
-  // Setup teacher class
-  await setupTeacherClass();
-
-  console.log('\n✅ Demo provisioning complete!');
-  console.log('\n📋 Demo Credentials:');
-  console.log('   Student: student@agenticiq.demo / AgenticIQ_Student2026!');
-  console.log('   Teacher: teacher@agenticiq.demo / AgenticIQ_Teacher2026!');
+  const isUuid = value => typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
+  if (!Array.isArray(records) || records.length !== demoAccounts.length ||
+      records.some(record => record?.verified !== true || !isUuid(record.id))) {
+    throw new Error('The manifest must contain two confirmed legacy demo IDs');
+  }
+  const ids = new Map(records.map(record => [record.email, record.id]));
+  if (new Set(ids.values()).size !== demoAccounts.length || demoAccounts.some(account => !ids.has(account.email))) {
+    throw new Error('The manifest must contain the two reserved demo identities');
+  }
+  return ids;
 }
 
-async function seedStudentMastery(studentId) {
-  console.log('\n   📊 Seeding demo mastery data...');
+export async function seedProgress(db, student, teacher) {
+  const classId = 'a6e610c9-d7bb-4d6b-997e-3267134e2217';
+  await db.query(`insert into classes (id, teacher_id, name, description) values ($1, $2, $3, $4)
+    on conflict (id) do nothing`, [
+    classId, teacher, 'AI & Agentic Systems — Cohort 2026',
+    'Advanced curriculum covering LLMs, agent architectures, orchestration, and production deployment.',
+  ]);
+  await db.query(`insert into class_members (class_id, student_id) values ($1, $2)
+    on conflict (class_id, student_id) do nothing`, [classId, student]);
 
-  // Fetch all concepts
-  const { data: concepts } = await supabase
-    .from('concepts')
-    .select('id, title')
-    .order('order_index');
-
-  if (!concepts?.length) {
-    console.log('   ⚠️  No concepts found. Run seed.sql first.');
-    return;
-  }
-
-  // Realistic mastery distribution for demo
-  const masteryDistribution = [
-    { titleFragment: 'token', score: 88, level: 'mastered' },
-    { titleFragment: 'context window', score: 75, level: 'proficient' },
-    { titleFragment: 'attention', score: 62, level: 'proficient' },
-    { titleFragment: 'prompt', score: 55, level: 'developing' },
-    { titleFragment: 'hallucination', score: 45, level: 'developing' },
-    { titleFragment: 'ai agent', score: 35, level: 'developing' },
-    { titleFragment: 'llm vs', score: 30, level: 'developing' },
-    { titleFragment: 'tools and tool', score: 20, level: 'beginner' },
-    { titleFragment: 'autonomy', score: 10, level: 'beginner' },
-    { titleFragment: 'execution loop', score: 5, level: 'beginner' },
-  ];
-
+  const { rows: concepts } = await db.query('select id, title, slug from concepts');
   for (const concept of concepts) {
-    const matchedDist = masteryDistribution.find(d =>
-      concept.title.toLowerCase().includes(d.titleFragment.toLowerCase())
-    );
-
-    if (matchedDist) {
-      await supabase.from('learner_mastery').upsert(
-        {
-          user_id: studentId,
-          concept_id: concept.id,
-          score: matchedDist.score,
-          level: matchedDist.level,
-          last_assessed_at: new Date().toISOString(),
-        },
-        { onConflict: 'user_id,concept_id' }
-      );
+    const match = distribution.find(([fragment]) => concept.title.toLowerCase().includes(fragment));
+    if (match) {
+      await db.query(`insert into learner_mastery (user_id, concept_id, score, level) values ($1, $2, $3, $4)
+        on conflict (user_id, concept_id) do nothing`, [student, concept.id, match[1], match[2]]);
     }
   }
-
-  // Seed assessment results for the demo misconception scenario
-  const agentConcept = concepts.find(c =>
-    c.title.toLowerCase().includes('llm vs')
-  );
-
-  if (agentConcept) {
-    await supabase.from('assessment_results').upsert(
-      {
-        user_id: studentId,
-        concept_title: 'LLM vs AI Agent',
-        question_prompt: 'Why does an AI agent need tools and the ability to make decisions?',
-        user_response: 'An AI agent is simply an LLM with access to the internet.',
-        score: 30,
-        evaluation: {
-          concept: 'LLM vs AI Agent',
-          score: 30,
-          understanding_level: 'developing',
-          misconceptions: [
-            {
-              statement: 'An AI agent is simply an LLM with access to the internet.',
-              explanation: 'Tool access alone does not make a system an agent. Agentic behavior requires goal-directed execution, decision-making, and context-based action selection.',
-            },
-          ],
-          feedback: 'You identified tool access but missed the goal-directed decision-making aspect.',
-          recommended_action: 'Review Agent Execution Loop and Decision-Making concepts.',
-        },
-        assessed_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
-      },
-      { onConflict: 'id' }
-    );
-  }
-
-  // Seed revision schedule
-  if (agentConcept) {
-    const dueDate = new Date();
-    dueDate.setDate(dueDate.getDate() + 1);
-
-    await supabase.from('revision_schedule').insert({
-      user_id: studentId,
-      concept_id: agentConcept.id,
-      due_date: dueDate.toISOString(),
-      interval_days: 1,
-      status: 'pending',
-    }).then(() => null).catch(() => null); // Ignore duplicate errors
-  }
-
-  console.log('   ✅ Mastery data seeded successfully');
+  const concept = concepts.find(row => row.slug === 'agent-llm-vs-agent');
+  if (!concept) throw new Error('The demo diagnostic concept is unavailable');
+  const misconception = 'An AI agent is simply an LLM with access to the internet.';
+  const evaluation = {
+    concept: concept.title, score: 30, understanding_level: 'developing',
+    misconceptions: [{
+      statement: misconception,
+      explanation: 'Tool access alone does not make a system an agent. Agentic behavior requires goal-directed execution, decision-making, and context-based action selection.',
+    }],
+    feedback: 'You identified tool access but missed the goal-directed decision-making aspect.',
+    recommended_action: 'Review Agent Execution Loop and Decision-Making concepts.',
+  };
+  await db.query(`insert into assessment_results
+    (id, user_id, concept_title, question_prompt, user_response, score, evaluation, assessed_at)
+    values ('377665cc-1b50-41de-8f0b-5b990a5fd5b2', $1, $2, $3, $4, 30, $5::jsonb, now() - interval '2 days')
+    on conflict (id) do nothing`, [
+    student, concept.title, 'Why does an AI agent need tools and the ability to make decisions?',
+    misconception, JSON.stringify(evaluation),
+  ]);
+  await db.query(`insert into revision_schedule (id, user_id, concept_id, due_date, interval_days)
+    values ('e3e895fa-812d-4c35-9945-c5593771eb2e', $1, $2, now() + interval '1 day', 1)
+    on conflict (id) do nothing`, [student, concept.id]);
 }
 
-async function setupTeacherClass() {
-  console.log('\n🏫 Setting up teacher class...');
-
-  const { data: teacher } = await supabase
-    .from('profiles')
-    .select('id')
-    .eq('email', 'teacher@agenticiq.demo')
-    .single();
-
-  if (!teacher) {
-    console.log('   ⚠️  Teacher profile not found. Skipping class setup.');
-    return;
+async function ensureIdentity(db, auth, account, fetchOptions) {
+  const { rows: [existing] } = await db.query('select id::text from neon_auth."user" where lower(email) = $1', [account.email]);
+  if (!existing) {
+    const { error } = await auth.signUp.email({ email: account.email, name: account.name, password: account.password, fetchOptions });
+    if (error) throw new Error('Neon could not create a demo identity. Verify email/password and trusted origin settings.');
   }
-
-  // Create class
-  const { data: existingClass } = await supabase
-    .from('classes')
-    .select('id')
-    .eq('teacher_id', teacher.id)
-    .single();
-
-  let classId = existingClass?.id;
-
-  if (!classId) {
-    const { data: newClass } = await supabase
-      .from('classes')
-      .insert({
-        teacher_id: teacher.id,
-        name: 'AI & Agentic Systems — Cohort 2026',
-        description: 'Advanced curriculum covering LLMs, agent architectures, orchestration, and production deployment.',
-      })
-      .select('id')
-      .single();
-    classId = newClass?.id;
+  const result = await auth.signIn.email({ email: account.email, password: account.password, fetchOptions });
+  if (result.error || !result.data?.user?.id) {
+    throw new Error('Demo sign-in failed. Verify that the reserved account accepts the documented password.');
   }
+  const subject = result.data.user.id;
+  const { rowCount } = await db.query('select 1 from neon_auth."user" where id::text = $1 and lower(email) = $2',
+    [subject, account.email]);
+  if (rowCount !== 1) throw new Error('The Auth URL and direct database must point to the same branch');
+  return subject;
+}
 
-  // Add student to class
-  if (classId) {
-    const { data: student } = await supabase
-      .from('profiles')
-      .select('id')
-      .eq('email', 'student@agenticiq.demo')
-      .single();
+async function main() {
+  const { values } = argumentsFor({
+    'target-host': { type: 'string' }, 'fresh-demo': { type: 'boolean' }, 'link-existing-demo': { type: 'boolean' },
+    'target-branch-id': { type: 'string' }, 'restore-unprofiled-demo': { type: 'string' },
+    apply: { type: 'boolean' },
+  });
+  const fresh = Boolean(values['fresh-demo']);
+  if (fresh === Boolean(values['link-existing-demo']) || !values.apply) {
+    throw new Error('Specify --fresh-demo or --link-existing-demo, and --apply');
+  }
+  if (fresh && values['restore-unprofiled-demo']) {
+    throw new Error('Legacy demo restoration requires --link-existing-demo');
+  }
+  const legacyIds = await readLegacyDemoIds(values['restore-unprofiled-demo']);
+  const baseUrl = process.env.NEON_AUTH_BASE_URL;
+  const origin = process.env.NEON_AUTH_PROVISION_ORIGIN;
+  if (!baseUrl || new URL(baseUrl).protocol !== 'https:' || !origin || new URL(origin).origin !== origin) {
+    throw new Error('A valid NEON_AUTH_BASE_URL and trusted NEON_AUTH_PROVISION_ORIGIN are required');
+  }
+  const client = connectionFor('DATABASE_URL_UNPOOLED', values['target-host']);
+  const auth = createAuthClient(baseUrl);
+  const fetchOptions = { headers: { origin } };
 
-    if (student) {
-      await supabase.from('class_members').upsert(
-        { class_id: classId, student_id: student.id },
-        { onConflict: 'class_id,student_id' }
-      );
-      console.log('   ✅ Student added to class');
+  await runTransaction(client, 'BEGIN', true, async db => {
+    const { rows: [target] } = await db.query(`select current_setting('neon.branch_id', true) as branch,
+      current_setting('neon.endpoint_id', true) as endpoint`);
+    if (target.endpoint !== new URL(baseUrl).hostname.split('.')[0] ||
+        (values['target-branch-id'] && target.branch !== values['target-branch-id'])) {
+      throw new Error('The verified database and Auth service must use the same destination compute');
     }
-  }
+    await db.query("select pg_advisory_xact_lock(hashtext('agentic-iq-demo-provisioning'))");
+    const reservedEmails = demoAccounts.map(account => account.email);
+    if (fresh) {
+      const { rowCount } = await db.query('select 1 from profiles where not is_demo or not (email = any($1::text[])) limit 1',
+        [reservedEmails]);
+      if (rowCount) throw new Error('Fresh demo initialization requires a blank or existing demo-only destination');
+      for (const seed of ['seed.sql', 'seed_concepts.sql']) {
+        await db.query(await readFile(new URL('./seeds/' + seed, import.meta.url), 'utf8'));
+      }
+    }
+
+    const profiles = {};
+    for (const account of demoAccounts) {
+      const legacyId = legacyIds.get(account.email);
+      const { rows: [profile] } = await db.query('select id, role, auth_subject from profiles where email = $1 for update',
+        [account.email]);
+      if ((!fresh && !profile && !legacyId) ||
+          (profile && (profile.role !== account.role || (legacyId && profile.id !== legacyId)))) {
+        throw new Error('The reserved application profile is missing or conflicts with the expected role or legacy ID');
+      }
+      const subject = await ensureIdentity(db, auth, account, fetchOptions);
+      if (profile) {
+        if (profile.auth_subject && profile.auth_subject !== subject) throw new Error('A demo profile already has a different identity');
+        await db.query('update profiles set auth_subject = $1, is_demo = true where id = $2', [subject, profile.id]);
+        profiles[account.role] = profile.id;
+      } else {
+        const { rows: [created] } = await db.query(`insert into profiles (id, email, full_name, role, auth_subject, is_demo)
+          values (coalesce($1::uuid, gen_random_uuid()), $2, $3, $4, $5, true) returning id`,
+        [legacyId ?? null, account.email, account.name, account.role, subject]);
+        profiles[account.role] = created.id;
+      }
+    }
+
+    if (fresh || legacyIds.size) await seedProgress(db, profiles.student, profiles.teacher);
+  });
+  console.log(JSON.stringify({
+    mode: fresh ? 'fresh-demo' : 'link-existing-demo', restoredLegacyProfiles: legacyIds.size,
+    accounts: demoAccounts.length, committed: true,
+  }));
 }
 
-provisionDemoAccounts().catch(err => {
-  console.error('Fatal error:', err);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main().catch(fail);

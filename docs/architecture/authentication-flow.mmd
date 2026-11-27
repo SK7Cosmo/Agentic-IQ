@@ -1,0 +1,18 @@
+sequenceDiagram
+  actor Viewer
+  participant App as Next.js routes
+  participant Auth as Neon Auth
+  participant Pg as Neon PostgreSQL
+  Viewer->>App: POST login with email/password
+  App->>Auth: Sign in through the server SDK
+  Auth-->>App: Session and cookie headers
+  App->>Pg: Resolve the Neon subject to profiles.auth_subject
+  Pg-->>App: Application profile role
+  App-->>Viewer: Set auth cookies and route by application role
+  Viewer->>App: Open protected page or API
+  App->>Auth: Validate provider session
+  App->>Pg: Apply transaction-local subject, role, and ownership scope
+  Pg-->>App: Authorized application records
+  Viewer->>App: Same-origin POST logout
+  App->>Auth: Invalidate session through SDK
+  App-->>Viewer: Clear session cookies
