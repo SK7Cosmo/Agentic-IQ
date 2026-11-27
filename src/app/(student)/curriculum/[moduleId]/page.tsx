@@ -1,6 +1,7 @@
-'use client';
-
-import { use, Suspense } from 'react';
+import { Suspense } from 'react';
+import { notFound } from 'next/navigation';
+import { requirePageViewer } from '@/lib/auth/authorization';
+import { getCurriculumModule, getCurriculumModules, moduleOrder } from '@/lib/repositories/curriculum';
 import Link from 'next/link';
 import {
   CheckCircle2,
@@ -32,7 +33,7 @@ interface ModuleData {
   concepts: Concept[];
 }
 
-export const ATLAS_STAGES = [
+const ATLAS_STAGES = [
   { id: 'module-1', stage: '01', title: 'LLM Foundations', totalTime: '70m' },
   { id: 'module-2', stage: '02', title: 'Agent Fundamentals', totalTime: '85m' },
   { id: 'module-3', stage: '03', title: 'Agent Architecture', totalTime: '90m' },
@@ -41,7 +42,7 @@ export const ATLAS_STAGES = [
   { id: 'module-6', stage: '06', title: 'Evaluation & Benchmarks', totalTime: '75m' },
 ];
 
-export const ALL_MODULES_DATA: Record<string, ModuleData> = {
+const ALL_MODULES_DATA: Record<string, ModuleData> = {
   'module-1': {
     id: 'module-1',
     stageNumber: '01',
@@ -302,28 +303,23 @@ export const ALL_MODULES_DATA: Record<string, ModuleData> = {
   },
 };
 
-function ModuleContent({ params }: { params: Promise<{ moduleId: string }> }) {
-  const resolvedParams = use(params);
-  const rawModuleId = resolvedParams.moduleId || 'module-1';
-
-  // Normalize moduleId: support 'module-1', 'mod-1', or '1'
-  const normalizedId = rawModuleId.startsWith('mod-')
-    ? rawModuleId.replace('mod-', 'module-')
-    : rawModuleId === '1'
-    ? 'module-1'
-    : rawModuleId === '2'
-    ? 'module-2'
-    : rawModuleId === '3'
-    ? 'module-3'
-    : rawModuleId === '4'
-    ? 'module-4'
-    : rawModuleId === '5'
-    ? 'module-5'
-    : rawModuleId === '6'
-    ? 'module-6'
-    : rawModuleId;
-
-  const moduleData: ModuleData = ALL_MODULES_DATA[normalizedId] || ALL_MODULES_DATA['module-1'];
+async function ModuleContent({ params }: { params: Promise<{ moduleId: string }> }) {
+  await requirePageViewer();
+  const { moduleId } = await params;
+  const order = moduleOrder(moduleId);
+  const normalizedId = order ? 'module-' + order : moduleId;
+  const [catalog, published] = await Promise.all([getCurriculumModules(), getCurriculumModule(moduleId)]);
+  const stored = catalog.find(item => item.id === moduleId || item.orderIndex === order);
+  const moduleData = Object.hasOwn(ALL_MODULES_DATA, normalizedId) ? ALL_MODULES_DATA[normalizedId] : stored && {
+    id: stored.id, stageNumber: String(stored.orderIndex).padStart(2, '0'), stage: stored.title,
+    title: stored.title, description: stored.description, concepts: [],
+    totalMins: published.reduce((total, item) => total + (item.readingTime ?? 0), 0),
+  };
+  if (!moduleData) notFound();
+  const stages = [...ATLAS_STAGES, ...catalog.filter(item => item.orderIndex > ATLAS_STAGES.length).map(item => ({
+    id: item.id, stage: String(item.orderIndex).padStart(2, '0'), title: item.title, totalTime: '',
+  }))];
+  const publishedLessons = published.filter(item => item.lessonId);
 
   const getStatusBadge = (status: Concept['status']) => {
     switch (status) {
@@ -356,7 +352,7 @@ function ModuleContent({ params }: { params: Promise<{ moduleId: string }> }) {
           </span>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-          {ATLAS_STAGES.map((stg) => {
+          {stages.map((stg) => {
             const isCurrent = stg.id === normalizedId;
             return (
               <Link
@@ -491,6 +487,17 @@ function ModuleContent({ params }: { params: Promise<{ moduleId: string }> }) {
           })}
         </div>
       </div>
+      {publishedLessons.length > 0 && <section className="space-y-4">
+        <h2 className="text-lg font-bold text-deep-ink">Published lessons</h2>
+        <ul className="studio-card rounded-3xl p-6 bg-white space-y-3">
+          {publishedLessons.map(item => <li key={item.lessonId} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <Link href={'/curriculum/' + moduleData.id + '/' + item.lessonId} className="font-bold text-electric-indigo hover:underline">
+              {item.lessonTitle}
+            </Link>
+            <span className="text-text-muted">{item.title} · {item.readingTime ?? 5} min</span>
+          </li>)}
+        </ul>
+      </section>}
     </div>
   );
 }

@@ -1,4 +1,7 @@
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import { requireApiViewer } from '@/lib/auth/authorization';
+import { apiError, readJson, requireSameOrigin } from '@/lib/http';
 import { groqClient } from '@/services/ai/groq';
 
 const groqModel = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
@@ -22,14 +25,11 @@ Respond in clear, concise paragraphs. Do not use markdown headers. You may use b
 
 export async function POST(request: Request) {
   try {
-    const { messages } = await request.json();
-
-    if (!messages || !Array.isArray(messages)) {
-      return NextResponse.json(
-        { error: 'messages array is required' },
-        { status: 400 }
-      );
-    }
+    await requireApiViewer('student');
+    requireSameOrigin(request);
+    const { messages } = await readJson(request, z.object({
+      messages: z.array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().trim().min(1).max(12_000) })).min(1).max(100),
+    }));
 
     if (!process.env.GROQ_API_KEY) {
       // Fallback mock response if API key not configured
@@ -54,11 +54,7 @@ export async function POST(request: Request) {
     }
 
     return NextResponse.json({ message: content });
-  } catch (err: any) {
-    console.error('Tutor chat error:', err);
-    return NextResponse.json(
-      { error: err.message || 'Failed to get tutor response' },
-      { status: 500 }
-    );
+  } catch (error) {
+    return apiError(error, 'Tutor response');
   }
 }

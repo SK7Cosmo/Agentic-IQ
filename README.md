@@ -104,12 +104,12 @@ The curriculum covers 24 in-depth architectural concepts across 6 progressive st
 
 | Layer | Technology | Details |
 | :--- | :--- | :--- |
-| **Framework** | **Next.js 16** (App Router) | Turbopack engine, Partial Prefetching (PPR), Edge Proxy Middleware |
+| **Framework** | **Next.js 16** (App Router) | Turbopack engine, Partial Prefetching (PPR), Node.js request proxy |
 | **Language** | **TypeScript** | Strict type-safety across all routes, models, and components |
 | **Styling** | **Tailwind CSS v4** | Custom warm-ivory editorial design system (`bg-warm-ivory`, `electric-indigo`) |
-| **AI Inference** | **Groq LPU Cloud** | `llama-3.3-70b-versatile` / `gpt-oss-120b` for sub-3s Socratic evaluation |
+| **AI Inference** | **Groq LPU Cloud** | `openai/gpt-oss-120b` by default for Socratic evaluation |
 | **Voice & Audio** | **Web Speech API** | Client-side native SpeechRecognition (dictation) & SpeechSynthesis (narration) |
-| **Auth & Database** | **Supabase** | Supabase SSR Auth with role-based `user_metadata`, PostgreSQL + RLS |
+| **Auth & Database** | **Neon Auth + Neon PostgreSQL** | Email/password sessions, Drizzle, database roles and row-level policies |
 | **Icons** | **Lucide React** | Clean studio iconography |
 | **Deployment** | **Vercel** | Edge network deployment with automated GitHub CI/CD pipeline |
 
@@ -119,23 +119,13 @@ The curriculum covers 24 in-depth architectural concepts across 6 progressive st
 
 For in-depth architectural specifications, see [docs/architecture/ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md).
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                     Next.js 16 (Vercel)                     │
-│                                                             │
-│  ┌─────────────────────────┐   ┌──────────────────────────┐ │
-│  │   Student Learning      │   │   Proxy Middleware       │ │
-│  │   & Teacher Portals     │──▶│   (src/proxy.ts)         │ │
-│  └─────────────────────────┘   └────────────┬─────────────┘ │
-│                                             │               │
-│               ┌─────────────────────────────┼────────┐      │
-│               │                             │        │      │
-│        ┌──────▼──────┐               ┌──────▼──────┐ │      │
-│        │ Supabase    │               │ Groq AI API │ │      │
-│        │ Auth + SSR  │               │ Llama 3.3   │ │      │
-│        │ PostgreSQL  │               │ 70B Engine  │ │      │
-│        └─────────────┘               └─────────────┘ │      │
-└─────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+  Browser["Student and teacher studios"] --> Next["Next.js server components and API routes"]
+  Next --> Auth["Neon Auth sessions"]
+  Next --> PG["Neon PostgreSQL via Drizzle and the Neon serverless driver"]
+  Next --> Groq["Groq evaluation and tutor"]
+  Browser --> Speech["Browser Web Speech API"]
 ```
 
 ---
@@ -146,7 +136,7 @@ The live login page at [https://agentic-iq-beta.vercel.app/login](https://agenti
 
 | Role | Name | Email | Password | Landing Page |
 | :--- | :--- | :--- | :--- | :--- |
-| **Student** | Alex Chen | `student@agenticiq.demo` | `AgenticIQ_Student2026!` | `/dashboard` |
+| **Student** | Alex Rivera | `student@agenticiq.demo` | `AgenticIQ_Student2026!` | `/dashboard` |
 | **Teacher** | Dr. Evelyn Reed | `teacher@agenticiq.demo` | `AgenticIQ_Teacher2026!` | `/teacher/dashboard` |
 
 ---
@@ -156,7 +146,7 @@ The live login page at [https://agentic-iq-beta.vercel.app/login](https://agenti
 1. **Open the Login Portal**  
    Navigate to [https://agentic-iq-beta.vercel.app](https://agentic-iq-beta.vercel.app). Unauthenticated visitors are automatically routed to the Login & Demo selection screen.
 2. **Enter the Student Learning Studio**  
-   Click **"Student Demo"** (1-click login as Alex Chen).
+   Click **"Student Demo"** (1-click login as Alex Rivera).
 3. **Explore the Command Center**  
    Review the active mastery trajectory, diagnosed cognitive archetype, and active misconception alert.
 4. **Inspect the Learning Atlas**  
@@ -168,7 +158,7 @@ The live login page at [https://agentic-iq-beta.vercel.app/login](https://agenti
 7. **Switch to Instructor Intelligence Center**  
    Click **Sign Out** and click **"Teacher Demo"** (1-click login as Dr. Evelyn Reed).
 8. **Audit Cohort Analytics**  
-   Review the enrolled 6-learner cohort, class average mastery (69%), and examine the **Misconception Radar**.
+   Review the enrolled 6-learner cohort, class average mastery, and examine the **Misconception Radar**.
 9. **Inspect the Student Directory**  
    Click **"Student Directory"** to test real-time search and status filters across all 6 learners.
 10. **Run a Learner Cognitive Audit**  
@@ -176,59 +166,52 @@ The live login page at [https://agentic-iq-beta.vercel.app/login](https://agenti
 
 ---
 
-## Local Development Setup
+## Local development
 
-### Prerequisites
-- Node.js 20+ (`node -v`)
-- npm or pnpm
-- Supabase project
-- Groq API key
-
-### Steps
+Use Node.js 22 or newer and npm. Create an isolated Neon branch, then follow [Neon operations](docs/NEON_OPERATIONS.md) to configure Neon Auth, apply Drizzle migrations, and grant the runtime role access.
 
 ```bash
-# 1. Clone the repository
-git clone https://github.com/SK7Cosmo/Agent-IQ.git
-cd Agent-IQ
-
-# 2. Install dependencies
-npm install
-
-# 3. Configure environment variables
-cp .env.example .env.local
-# Add your Supabase URL, publishable key, service role key, and Groq API key
-
-# 4. Provision demo accounts
-node scripts/setup-demo-accounts.mjs
-
-# 5. Start the Next.js development server
+npm ci
+# Copy .env.example to .env.local and fill in the branch values.
+npm run db:migrate -- --target-host YOUR_DIRECT_NEON_HOST --apply
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in your browser.
+Open [http://localhost:3000](http://localhost:3000). For the demo buttons, explicitly provision either a new demo branch or the two reserved accounts in an imported dataset. Fresh demo provisioning uses the portable PostgreSQL seed files in `scripts/seeds/`. Historical transfer and rollback procedures are retained in [`archive/supabase/`](archive/supabase/).
 
----
+For deployment environment setup and required runtime configuration, see [Neon operations](docs/NEON_OPERATIONS.md).
 
-## Environment Variables
+## Environment variables
 
-| Variable | Description | Required |
-| :--- | :--- | :---: |
-| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL | ✅ |
-| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase publishable (anon) key | ✅ |
-| `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role key (server-side only) | ✅ |
-| `GROQ_API_KEY` | Groq API key for LPU reasoning inference | ✅ |
-| `GROQ_MODEL` | Default model (e.g. `llama-3.3-70b-versatile` or `openai/gpt-oss-120b`) | Optional |
-| `GROQ_BASE_URL` | Groq endpoint (default: `https://api.groq.com/openai/v1`) | Optional |
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Pooled Neon connection using the app runtime role |
+| `NEON_AUTH_BASE_URL` | Neon Auth URL for the same branch |
+| `NEON_AUTH_COOKIE_SECRET` | Private Auth cookie secret, 32 characters or more |
+| `ASSESSMENT_SIGNING_SECRET` | Separate private secret for diagnostic receipts |
+| `GROQ_API_KEY` | Enables live Groq evaluation and tutor inference |
+| `GROQ_MODEL` | Defaults to `openai/gpt-oss-120b` |
+| `GROQ_BASE_URL` | Defaults to `https://api.groq.com/openai/v1` |
+| `DATABASE_URL_UNPOOLED` | Direct connection for operator commands |
+| `NEON_AUTH_PROVISION_ORIGIN` | Trusted origin for the operator SDK workflow |
 
----
+See [.env.example](.env.example). Set the runtime variables per environment and keep direct database credentials in the operator shell.
 
-## Vercel Deployment
+## Verification and deployment
 
-The application is deployed to production on Vercel with automated continuous deployment on pushes to `main`:
+```bash
+npm run lint
+npx tsc --noEmit
+npm test
+npm run test:db
+npm run build
+npx playwright install chromium
+npm run test:e2e
+```
 
-* **Live URL:** [https://agentic-iq-beta.vercel.app](https://agentic-iq-beta.vercel.app)
-* **Build Command:** `next build` (Next.js 16 Turbopack)
-* **Proxy Configuration:** Managed via `src/proxy.ts`
+Playwright opens the local production build by default. Set `E2E_BROWSER_CHANNEL=msedge` to use installed Edge, or install Chromium as shown. Authenticated checks require `E2E_RUN_AUTH=1`, a provisioned isolated Neon branch, and Neon Auth trusted origins. For a local browser run that writes assessment data, also set `E2E_ALLOW_WRITES=1`. Set `E2E_MOCK_GROQ=1` to test with deterministic inference locally. For remote smoke tests, set `E2E_BASE_URL` to the approved preview URL.
+
+See [Neon operations](docs/NEON_OPERATIONS.md) for deployment configuration. Historical transfer results and rollback procedures are retained in [`archive/supabase/`](archive/supabase/).
 
 ---
 

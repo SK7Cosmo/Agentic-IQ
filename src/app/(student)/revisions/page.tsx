@@ -1,5 +1,6 @@
-'use client';
-
+import { Suspense } from 'react';
+import { requirePageViewer } from '@/lib/auth/authorization';
+import { studentOverview } from '@/lib/repositories/learning';
 import Link from 'next/link';
 import {
   RotateCcw,
@@ -13,7 +14,7 @@ import {
   Layers
 } from 'lucide-react';
 
-const misconceptions = [
+const demoMisconceptions = [
   {
     id: '1',
     concept: 'AI Agents',
@@ -46,9 +47,22 @@ const misconceptions = [
   },
 ];
 
-export default function RevisionsPage() {
-  const pending = misconceptions.filter((m) => m.reviewStatus === 'pending');
-  const resolved = misconceptions.filter((m) => m.reviewStatus === 'resolved');
+async function RevisionsContent() {
+  const viewer = await requirePageViewer('student');
+  const { misconceptions, revisions } = await studentOverview(viewer);
+  const cards = misconceptions.map(item => {
+    const schedule = revisions.find(revision => revision.concept === item.concept);
+    return {
+      id: item.id, concept: item.concept, statement: item.statement, correction: item.explanation ?? '',
+      detectedAt: new Date(item.date).toISOString().slice(0, 10),
+      reviewStatus: schedule?.status === 'completed' ? 'resolved' : 'pending',
+      assessmentLink: '/assessment/diagnostic',
+    };
+  });
+  const reviewCards = viewer.isDemo ? [...cards, ...demoMisconceptions.filter(item =>
+    !cards.some(card => card.statement === item.statement))] : cards;
+  const pending = reviewCards.filter((m) => m.reviewStatus === 'pending');
+  const resolved = reviewCards.filter((m) => m.reviewStatus === 'resolved');
 
   return (
     <div className="space-y-8 pb-16">
@@ -100,6 +114,13 @@ export default function RevisionsPage() {
           <p className="text-[11px] text-text-muted">Mental models successfully calibrated</p>
         </div>
       </div>
+
+      {revisions.length > 0 && <section aria-label="Revision schedule" className="studio-card rounded-2xl p-6 bg-white">
+        <h2 className="text-lg font-bold text-deep-ink mb-3">Revision schedule</h2>
+        <ul className="space-y-2 text-xs text-charcoal">
+          {revisions.map(item => <li key={item.id}>{item.concept} · {item.status ?? 'pending'} · {new Date(item.dueDate).toISOString().slice(0, 10)}</li>)}
+        </ul>
+      </section>}
 
       {/* Pending Drills Section */}
       <div className="space-y-4">
@@ -178,4 +199,8 @@ export default function RevisionsPage() {
       )}
     </div>
   );
+}
+
+export default function RevisionsPage() {
+  return <Suspense fallback={null}><RevisionsContent /></Suspense>;
 }

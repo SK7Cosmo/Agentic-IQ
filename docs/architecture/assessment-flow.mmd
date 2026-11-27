@@ -1,34 +1,16 @@
-flowchart TD
-    A["Learner opens Reasoning Studio\n(/assessment/diagnostic)"] --> B["Step 1: Conceptual Probe\n(Multiple Choice Diagnostic)"]
-    B --> C["Step 2: Voice-First Socratic Reasoning\n(Speech Recognition or Simulated Voice)"]
-    C --> D["Learner submits oral/written rationale"]
-    
-    D --> E["POST /api/assessment/evaluate"]
-    E --> F["Groq AI LPU Inference\n(Llama 3.3 70B / gpt-oss-120b)"]
-    F --> G{"Validate JSON Schema\n(score, confidence, misconceptions)"}
-    
-    G -- "Malformed output" --> H["Retry with stricter prompt constraints\n(Attempt 2)"]
-    H --> G
-    G -- "Failed retry" --> I["Flag evaluationStatus: uncertain\nBypass penalty, no mastery change"]
-    
-    G -- "Valid schema" --> J{"Confidence Check\n(confidence < 0.50?)"}
-    J -- "Low confidence" --> K["Run higher-precision disambiguation prompt"]
-    K --> L{"Confidence resolved?"}
-    L -- "No" --> I
-    L -- "Yes" --> M["Finalize Evaluation Object"]
-    J -- "High confidence" --> M
-    
-    M --> N{"evaluationStatus?"}
-    N -- "uncertain / skipped" --> I
-    N -- "completed" --> O["POST /api/mastery/update"]
-    
-    O --> P["Mastery Calibration Engine\nWeighted: 70% Reasoning + 30% MCQ\nScore = prev × (1 - w·c) + new × (w·c)"]
-    P --> Q["Update 5-Pillar Mastery Profile\n& Concept Calibration Score (0-100)"]
-    
-    Q --> R{"Mastery < 60% or Misconception?"}
-    R -- "Yes" --> S["Queue into Spaced Revision Engine\n& Cohort Misconception Radar"]
-    R -- "No" --> T["Unlock Downstream Concepts\nin Constellation Graph"]
-    
-    S --> U["Studio Feedback Screen\n• Web Speech Audio Feedback\n• Correct Mental Model Extraction\n• Next Socratic Action Recommendation"]
-    T --> U
-    I --> U
+sequenceDiagram
+  actor Student
+  participant UI as Reasoning Studio
+  participant API as Next.js assessment endpoints
+  participant AI as Groq
+  participant DB as Neon PostgreSQL
+  Student->>UI: Complete calibration and explain reasoning
+  UI->>API: Evaluate canonical concept and learner response
+  API->>AI: Use existing structured evaluation prompt
+  AI-->>API: Evaluation JSON
+  API-->>UI: Evaluation and signed receipt
+  UI->>API: Submit receipt and original response
+  API->>DB: Transaction with student scope
+  DB->>DB: Store assessment and apply mastery/revision effects once
+  DB-->>API: Committed result
+  API-->>UI: Show evaluation and saved mastery outcome

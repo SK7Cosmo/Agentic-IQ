@@ -1,6 +1,32 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback, useSyncExternalStore } from 'react';
+
+type SpeechResult = { isFinal: boolean; 0: { transcript: string } };
+type Recognition = {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onstart: () => void;
+  onresult: (event: { resultIndex: number; results: ArrayLike<SpeechResult> }) => void;
+  onerror: (event: { error: string }) => void;
+  onend: () => void;
+  start(): void;
+  stop(): void;
+  abort(): void;
+};
+
+function recognitionConstructor() {
+  const browser = window as Window & {
+    SpeechRecognition?: new () => Recognition;
+    webkitSpeechRecognition?: new () => Recognition;
+  };
+  return browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
+}
+
+const subscribe = () => () => {};
+const isRecognitionSupported = () => Boolean(recognitionConstructor());
+const serverSupport = () => false;
 
 interface UseVoiceInputOptions {
   onTranscript?: (transcript: string) => void;
@@ -14,24 +40,15 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
   const [transcript, setTranscript] = useState('');
   const [interimTranscript, setInterimTranscript] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [isSupported, setIsSupported] = useState(false);
+  const isSupported = useSyncExternalStore(subscribe, isRecognitionSupported, serverSupport);
 
   // Reference to SpeechRecognition instance
-  const recognitionRef = useRef<any>(null);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const SpeechRecognition =
-        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-      setIsSupported(!!SpeechRecognition);
-    }
-  }, []);
+  const recognitionRef = useRef<Recognition | null>(null);
 
   const startListening = useCallback(() => {
     if (typeof window === 'undefined') return;
 
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const SpeechRecognition = recognitionConstructor();
 
     if (!SpeechRecognition) {
       setError('Speech recognition is not supported in this browser. Please use Chrome, Edge, or Safari.');
@@ -53,7 +70,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
         setError(null);
       };
 
-      recognition.onresult = (event: any) => {
+      recognition.onresult = (event) => {
         let finalStr = '';
         let interimStr = '';
 
@@ -76,7 +93,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
         setInterimTranscript(interimStr);
       };
 
-      recognition.onerror = (event: any) => {
+      recognition.onerror = (event) => {
         console.warn('Speech recognition error:', event.error);
         if (event.error === 'not-allowed') {
           setError('Microphone permission was denied. Please allow microphone access in your browser settings.');
@@ -93,9 +110,9 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
 
       recognitionRef.current = recognition;
       recognition.start();
-    } catch (err: any) {
+    } catch (err) {
       console.error('Failed to start speech recognition:', err);
-      setError(err.message || 'Failed to start microphone');
+      setError(err instanceof Error ? err.message : 'Failed to start microphone');
       setIsListening(false);
     }
   }, [continuous, lang, onTranscript]);

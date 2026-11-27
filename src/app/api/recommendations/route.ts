@@ -1,40 +1,24 @@
-import { NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { connection, NextResponse } from 'next/server';
+import { asc, eq } from 'drizzle-orm';
+import { requireApiViewer, withViewer } from '@/lib/auth/authorization';
+import { concepts, learnerMastery } from '@/lib/db/schema';
+import { apiError } from '@/lib/http';
 
 /**
  * Adaptive recommendations endpoint.
  * Based on concept mastery levels and prerequisites, recommends next learning activities.
  */
-export async function GET(request: Request) {
+export async function GET() {
+  await connection();
   try {
-    let supabase;
-    try {
-      supabase = await createClient();
-    } catch {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    // Fetch learner mastery with concept details
-    const { data: mastery } = await supabase
-      .from('learner_mastery')
-      .select('*, concepts(id, title, description, module_id, order_index)')
-      .eq('user_id', user.id);
-
-    // Fetch all concepts for unassessed detection
-    const { data: allConcepts } = await supabase
-      .from('concepts')
-      .select('id, title, description, module_id, order_index')
-      .order('order_index');
-
-    const masteryMap = new Map(mastery?.map((m) => [m.concept_id, m]) ?? []);
+    const viewer = await requireApiViewer('student');
+    const { mastery, allConcepts } = await withViewer(viewer, async tx => ({
+      mastery: await tx.select({ conceptId: learnerMastery.conceptId, score: learnerMastery.score })
+        .from(learnerMastery).where(eq(learnerMastery.userId, viewer.id)),
+      allConcepts: await tx.select({ id: concepts.id, title: concepts.title, prerequisites: concepts.prerequisites, moduleId: concepts.moduleId })
+        .from(concepts).orderBy(asc(concepts.orderIndex), asc(concepts.id)),
+    }));
+    const masteryMap = new Map(mastery.map(item => [item.conceptId, item.score]));
 
     const recommendations: {
       type: 'new' | 'revisit' | 'practice' | 'fast-track';
@@ -44,10 +28,10 @@ export async function GET(request: Request) {
       priority: number;
     }[] = [];
 
-    for (const concept of allConcepts ?? []) {
-      const conceptMastery = masteryMap.get(concept.id);
+    for (const concept of allConcepts) {
+      const score = masteryMap.get(concept.id);
 
-      if (!conceptMastery) {
+      if (score == null) {
         // Unassessed concept — recommend as new
         recommendations.push({
           type: 'new',
@@ -56,31 +40,31 @@ export async function GET(request: Request) {
           reason: 'Start fresh — this concept has not been assessed yet.',
           priority: 3,
         });
-      } else if (conceptMastery.score < 30) {
+      } else if (score < 30) {
         // Beginner — recommend revisit
         recommendations.push({
           type: 'revisit',
           conceptId: concept.id,
           conceptTitle: concept.title,
-          reason: `Your score of ${conceptMastery.score}% indicates foundational gaps. Revisit core ideas.`,
+          reason: `Your score of ${score}% indicates foundational gaps. Revisit core ideas.`,
           priority: 5,
         });
-      } else if (conceptMastery.score < 60) {
+      } else if (score < 60) {
         // Developing — recommend practice
         recommendations.push({
           type: 'practice',
           conceptId: concept.id,
           conceptTitle: concept.title,
-          reason: `You're developing in this concept (${conceptMastery.score}%). Additional practice will solidify understanding.`,
+          reason: `You're developing in this concept (${score}%). Additional practice will solidify understanding.`,
           priority: 4,
         });
-      } else if (conceptMastery.score >= 80) {
+      } else if (score >= 80) {
         // Mastered — optionally fast-track
         recommendations.push({
           type: 'fast-track',
           conceptId: concept.id,
           conceptTitle: concept.title,
-          reason: `Strong mastery (${conceptMastery.score}%). You can fast-track advanced topics here.`,
+          reason: `Strong mastery (${score}%). You can fast-track advanced topics here.`,
           priority: 1,
         });
       }
@@ -91,12 +75,10 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       recommendations: recommendations.slice(0, 5),
-      totalConcepts: allConcepts?.length ?? 0,
-      assessedConcepts: mastery?.length ?? 0,
+      totalConcepts: allConcepts.length,
+      assessedConcepts: mastery.length,
     });
-  } catch (err: unknown) {
-    console.error('Recommendations error:', err);
-    const message = err instanceof Error ? err.message : 'Failed to generate recommendations';
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch (error) {
+    return apiError(error, 'Recommendations');
   }
 }

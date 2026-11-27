@@ -1,40 +1,27 @@
-import { createClient } from '@/lib/supabase/server';
-import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import { findViewer } from '@/lib/auth/authorization';
+import { getAuth } from '@/lib/auth/server';
+import { apiError, HttpError, readJson, requireSameOrigin } from '@/lib/http';
+
+const credentials = z.object({
+  email: z.string().trim().pipe(z.email().max(254)),
+  password: z.string().min(1).max(128),
+});
 
 export async function POST(request: Request) {
-  const { email, password } = await request.json();
-  const supabase = await createClient();
-
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email,
-    password,
-  });
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 400 });
-  }
-
-  // Attempt to fetch profile role, with fallback to user_metadata and email patterns
-  let role = data.user.user_metadata?.role;
-  if (!role && (email?.toLowerCase().includes('teacher') || data.user.email?.toLowerCase().includes('teacher'))) {
-    role = 'teacher';
-  }
-
-  if (!role) {
-    try {
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('role')
-        .eq('id', data.user.id)
-        .single();
-      if (profile?.role) role = profile.role;
-    } catch {
-      // Ignore database permission fallback
+  try {
+    requireSameOrigin(request);
+    const { email, password } = await readJson(request, credentials);
+    const { data, error } = await getAuth().signIn.email({ email, password });
+    if (error && (error.status === 429 || error.status >= 500)) {
+      throw new HttpError(error.status === 429 ? 429 : 500, 'Sign-in temporarily unavailable');
     }
-  }
+    if (!data?.user?.id) throw new HttpError(401, 'Invalid email or password');
 
-  return NextResponse.json({
-    user: data.user,
-    role: role || 'student',
-  });
+    const viewer = await findViewer(data.user.id);
+    if (!viewer) throw new HttpError(403, 'This account has no application profile');
+    return Response.json({ success: true, role: viewer.role });
+  } catch (error) {
+    return apiError(error, 'Sign-in');
+  }
 }

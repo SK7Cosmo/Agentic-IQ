@@ -1,6 +1,10 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useSyncExternalStore } from 'react';
+
+const subscribe = () => () => {};
+const isSynthesisSupported = () => 'speechSynthesis' in window;
+const serverSupport = () => false;
 
 interface UseVoiceOutputOptions {
   rate?: number;
@@ -11,14 +15,8 @@ interface UseVoiceOutputOptions {
 export function useVoiceOutput(options: UseVoiceOutputOptions = {}) {
   const { rate = 1.0, pitch = 1.0, lang = 'en-US' } = options;
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const [isSupported, setIsSupported] = useState(false);
+  const isSupported = useSyncExternalStore(subscribe, isSynthesisSupported, serverSupport);
   const currentUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      setIsSupported(true);
-    }
-  }, []);
 
   const stop = useCallback(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
